@@ -1,0 +1,17 @@
+use payload::Span;
+use version_wire::Unsupported;
+
+/// Decode the retained u32 variant 1 of RawVersioned and its counted original bytes.
+/// All input spans are compact Norito payloads and must be consumed exactly.
+pub fn read_raw(data: &[u8], input: Span) -> Option<Span>;
+/// Decode a complete UnsupportedVersion diagnostic. Its bytes can describe any u8 tag.
+pub fn read_unsupported(data: &[u8], input: Span) -> Option<Unsupported>;
+/// Write the canonical compact RawVersioned::NoritoBytes payload.
+pub fn write_raw(out: &mut [u8], at: usize, data: &[u8], raw: Span) -> Option<usize>;
+/// Write the canonical compact UnsupportedVersion payload. A capacity refusal preserves output.
+pub fn write_unsupported(
+    out: &mut [u8],
+    at: usize,
+    data: &[u8],
+    error: Unsupported,
+) -> Option<usize>;

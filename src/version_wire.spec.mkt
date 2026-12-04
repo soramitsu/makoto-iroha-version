@@ -1,0 +1,36 @@
+use payload::Span;
+
+/// The unsupported tag and the complete caller-selected raw error input.
+#[derive(Copy)]
+pub struct Unsupported {
+    pub version: u8,
+    pub raw: Span,
+}
+
+pub enum Kind {
+    V1,
+    NotVersioned,
+    Unsupported,
+    InvalidBounds,
+}
+
+#[derive(Copy)]
+pub struct Dispatch {
+    pub kind: Kind,
+    /// Leading version, when present.
+    pub version: u8,
+    /// The payload in the input for V1, the caller-selected raw source on Unsupported.
+    pub bytes: Span,
+}
+
+/// Rust's half-open Version::supported_versions predicate.
+pub fn supported(version: u8, first: u8, end: u8) -> bool;
+/// Dispatch a first-release V1 input, retaining the entire input on an unsupported version.
+pub fn open(data: &[u8], input: Span) -> Dispatch;
+/// Dispatch a bare input while retaining a caller-selected outer source for diagnostics.
+pub fn open_with_raw(data: &[u8], input: Span, source: &[u8], raw: Span) -> Dispatch;
+/// Require the typed V1 decoder to reach the end of the complete supplied payload.
+pub fn consumed(body: Span, next: Option<usize>) -> bool;
+/// Write the first-release version tag followed by exactly the caller's encoded body.
+/// Failure preserves the output buffer.
+pub fn encode(out: &mut [u8], at: usize, data: &[u8], body: Span) -> Option<usize>;

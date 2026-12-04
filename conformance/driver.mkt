@@ -1,0 +1,180 @@
+use payload::Layout;
+use payload::Span;
+use version_wire::Kind;
+use version_wire::Unsupported;
+
+fn byte() -> u8
+    uses io
+{
+    match read_byte() {
+        Some(b) => b,
+        None => {
+            assert false;
+            return 0;
+        }
+    }
+}
+
+fn blob(out: &mut [u8]) -> Span
+    uses io
+{
+    let lo = byte();
+    let hi = byte();
+    let len = (lo as usize) + 256 * (hi as usize);
+    // Nonzero start offsets also exercise framing within parent byte buffers.
+    assert len < out.len();
+    let mut i: usize = 1;
+    while i <= len
+        decreases len + 1 - i
+    {
+        out[i] = byte();
+        i += 1;
+    }
+    Span { start: 1, end: len + 1 }
+}
+
+fn same(a: &[u8], l: Span, b: &[u8], r: Span) -> bool {
+    if l.end - l.start != r.end - r.start {
+        return false;
+    }
+    let mut i = l.start;
+    while i < l.end
+        decreases l.end - i
+    {
+        if a[i] != b[r.start + (i - l.start)] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn dispatch() -> bool
+    uses io
+{
+    let mut data = [0u8; 512];
+    let mut source = [0u8; 512];
+    let input = blob(&mut data);
+    let raw = blob(&mut source);
+    let outcome = byte();
+    let v = version_wire::open_with_raw(&data, input, &source, raw);
+    if outcome == 0 {
+        return v.kind == Kind::NotVersioned;
+    }
+    if outcome == 2 {
+        let version = byte();
+        let mut expected = [0u8; 512];
+        let actual = blob(&mut expected);
+        return v.kind == Kind::Unsupported
+            && v.version == version
+            && same(&source, v.bytes, &expected, actual);
+    }
+    if v.kind != Kind::V1 {
+        return false;
+    }
+    let field = match payload::read_field(&data, v.bytes.start, v.bytes.end, Layout::Compact) {
+        Some(f) => f,
+        None => {
+            return outcome == 3;
+        }
+    };
+    let value = match payload::read_word(&data, field.start, field.end, 4) {
+        Some(w) => w,
+        None => {
+            return outcome == 3;
+        }
+    };
+    let valid = version_wire::consumed(v.bytes, Some(field.end));
+    if !valid || value.next != field.end {
+        return outcome == 3;
+    }
+    if outcome != 1 {
+        return false;
+    }
+    let mut expected = [0u8; 4];
+    let mut i: usize = 0;
+    while i < 4
+        decreases 4 - i
+    {
+        expected[i] = byte();
+        i += 1;
+    }
+    let number = match payload::read_word(&expected, 0, 4, 4) {
+        Some(w) => w.value,
+        None => {
+            return false;
+        }
+    };
+    let mut encoded = [0u8; 512];
+    let end = version_wire::encode(&mut encoded, 1, &data, v.bytes);
+    value.value == number && end == Some(input.end) && same(&encoded, input, &data, input)
+}
+
+fn diagnostics() -> bool
+    uses io
+{
+    let version = byte();
+    let mut data = [0u8; 512];
+    let mut raw_frame = [0u8; 512];
+    let mut error_frame = [0u8; 512];
+    let raw = blob(&mut data);
+    let raw_wire = blob(&mut raw_frame);
+    let error_wire = blob(&mut error_frame);
+    let decoded = match version_diagnostic::read_raw(&raw_frame, raw_wire) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let found = match version_diagnostic::read_unsupported(&error_frame, error_wire) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if found.version != version
+        || !same(&raw_frame, decoded, &data, raw)
+        || !same(&error_frame, found.raw, &data, raw) {
+        return false;
+    }
+    let mut out = [0u8; 512];
+    let n = version_diagnostic::write_raw(&mut out, 1, &data, raw);
+    if n != Some(raw_wire.end) || !same(&out, raw_wire, &raw_frame, raw_wire) {
+        return false;
+    }
+    let m = version_diagnostic::write_unsupported(
+        &mut out,
+        1,
+        &data,
+        Unsupported { version: version, raw: raw },
+    );
+    m == Some(error_wire.end) && same(&out, error_wire, &error_frame, error_wire)
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut i: usize = 0;
+    while i < 1024
+        decreases 1024 - i
+    {
+        let operation = byte();
+        if operation == 0 {
+            print_uint(i as u64);
+            println();
+            return 0;
+        }
+        let ok = if operation == 1 {
+            dispatch()
+        } else {
+            if operation == 2 { diagnostics() } else { false }
+        };
+        if !ok {
+            print_uint(i as u64);
+            println();
+            return 1;
+        }
+        i += 1;
+    }
+    2
+}

@@ -1,0 +1,145 @@
+use payload::Layout;
+
+pub fn read_raw(data: &[u8], input: Span) -> Option<Span> {
+    let tag = match payload::read_tag(&data, input.start, input.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if tag.value != 1 {
+        return None;
+    }
+    let field = match payload::read_field(&data, tag.next, input.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if field.end != input.end {
+        return None;
+    }
+    let content = match payload::read_bytes(&data, field.start, field.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if content.end == field.end { Some(content) } else { None }
+}
+
+pub fn read_unsupported(data: &[u8], input: Span) -> Option<Unsupported> {
+    let tag = match payload::read_field(&data, input.start, input.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if tag.end - tag.start != 1 {
+        return None;
+    }
+    let raw = match payload::read_field(&data, tag.end, input.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if raw.end != input.end {
+        return None;
+    }
+    match read_raw(&data, raw) {
+        Some(bytes) => Some(Unsupported { version: data[tag.start], raw: bytes }),
+        None => None,
+    }
+}
+
+// A compact byte vector has a fixed eight-byte count. The enum has its u32 tag
+// followed by one length-delimited inner vector. Check size before any write.
+fn raw_size(data: &[u8], raw: Span) -> Option<usize> {
+    if raw.start > raw.end || raw.end > data.len() {
+        return None;
+    }
+    let size = raw.end - raw.start;
+    if size > usize::MAX - 22 {
+        return None;
+    }
+    let vector = size + 8;
+    Some(4 + payload::length_size(Layout::Compact, vector as u64) + vector)
+}
+
+pub fn write_raw(out: &mut [u8], at: usize, data: &[u8], raw: Span) -> Option<usize> {
+    let len = match raw_size(&data, raw) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if at > out.len() || len > out.len() - at {
+        return None;
+    }
+    let n = raw.end - raw.start;
+    let tag = payload::write_tag(&mut out, at, Layout::Compact, 1);
+    let expected_tag: usize = at + 4;
+    assert tag == Some(expected_tag);
+    let prefix = payload::write_length(&mut out, at + 4, Layout::Compact, (n + 8) as u64);
+    let count_at = match prefix {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let end = payload::write_count(&mut out, count_at, Layout::Compact, n as u64);
+    let expected_end: usize = count_at + 8;
+    assert end == Some(expected_end);
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[count_at + 8 + i] = data[raw.start + i];
+        i += 1;
+    }
+    Some(at + len)
+}
+
+pub fn write_unsupported(
+    out: &mut [u8],
+    at: usize,
+    data: &[u8],
+    error: Unsupported,
+) -> Option<usize> {
+    let len = match raw_size(&data, error.raw) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let prefix = 2 + payload::length_size(Layout::Compact, len as u64);
+    if at > out.len() || prefix > out.len() - at || len > out.len() - at - prefix {
+        return None;
+    }
+    out[at] = 1;
+    out[at + 1] = error.version;
+    let next = payload::write_length(&mut out, at + 2, Layout::Compact, len as u64);
+    let expected_next: usize = at + prefix;
+    assert next == Some(expected_next);
+    write_raw(&mut out, at + prefix, &data, error.raw)
+}
+
+#[test]
+fn diagnostic_roundtrip_preserves_opaque_bytes_and_rejects_another_tag() {
+    let source = [3u8, 0, 1, 255];
+    let raw = Span { start: 1, end: 4 };
+    let error = Unsupported { version: 2, raw: raw };
+    let mut out = [71u8; 32];
+    let end = write_unsupported(&mut out, 1, &source, error);
+    assert end == Some(20);
+    let decoded = read_unsupported(&out, Span { start: 1, end: 20 });
+    assert decoded == Some(Unsupported { version: 2, raw: Span { start: 17, end: 20 } });
+    let before = out;
+    let full = write_unsupported(&mut out, 14, &source, error);
+    let added = read_unsupported(&out, Span { start: 1, end: 21 });
+    assert full == None && out == before && added == None;
+    out[4] = 0;
+    let unknown = read_unsupported(&out, Span { start: 1, end: 20 });
+    assert unknown == None;
+}
